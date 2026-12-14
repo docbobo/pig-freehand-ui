@@ -1,0 +1,23 @@
+name: freehand-ui-minimal
+description: "The FreeHand thread with a two-sentence prompt and one tool"
+
+# The UI does not care what the prompt says or which tools exist. This example
+# replaces PiG's prompt with a deliberately small one and leaves one tool, to
+# show that the look and the harness are independent.
+systemPrompt:
+  file: ./examples/minimal-prompt.md
+
+extensions:
+  - name: freehand-ui
+    origins: [local:./extensions/freehand-ui]
+
+tools: [bash]
+
+settings:
+  quietStartup: true
+  tuiMode: fullscreen
+  theme: freehand
+
+themes:
+  - name: freehand
+    origins: [local:./.pig/themes/freehand.json]

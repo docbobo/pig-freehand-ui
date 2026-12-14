@@ -1,0 +1,10 @@
+# Local Go workspace; scripts/test.sh uses a throwaway one outside the checkout
+/go.work
+/go.work.sum
+
+# Local isolated agent config and session state
+/.agent/
+/.pig/sessions/
+
+# Built Piglet Binaries and checksums
+/pig-*

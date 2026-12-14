@@ -1,0 +1,18 @@
+name: freehand-ui-demo
+description: "The FreeHand thread UI over PiG's own prompt, context and tools"
+
+# This Piglet adds the UI and nothing else. It leaves the system prompt, the
+# context files, the tool set and the model to PiG and to global or project
+# settings, so a piglet built from it can take any approach to the harness.
+extensions:
+  - name: freehand-ui
+    origins: [local:./extensions/freehand-ui]
+
+settings:
+  quietStartup: true
+  tuiMode: fullscreen
+  theme: freehand
+
+themes:
+  - name: freehand
+    origins: [local:./.pig/themes/freehand.json]
