@@ -8,7 +8,6 @@ package freehandui
 
 import (
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -83,14 +82,12 @@ func (u *thread) loadBranch(ctx sdk.Context) {
 // The branch flattens thinking, prose and tool calls into separate fields, so
 // the replay walks them in that order: thinking, prose, then the calls.
 func messageFromBranch(entry sdk.BranchEntry) uiMessage {
-	m := uiMessage{Role: entry.Role, ToolCall: entry.ToolCallID, Failed: entry.IsError}
+	m := uiMessage{Role: entry.Role, ToolCall: entry.ToolCallID, ToolName: entry.ToolName, Failed: entry.IsError}
 	if entry.Role == "toolResult" {
 		if entry.Content != "" {
 			m.Blocks = []uiBlock{{Kind: "text", Text: entry.Content}}
-			if match := bashExit.FindStringSubmatch(entry.Content); len(match) == 2 {
-				if code, err := strconv.Atoi(match[1]); err == nil && code != 0 {
-					m.Failed = true
-				}
+			if exitLineFailed(entry.ToolName, entry.Content) {
+				m.Failed = true
 			}
 		}
 		return m

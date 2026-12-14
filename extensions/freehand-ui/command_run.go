@@ -18,6 +18,11 @@ type commandRun struct {
 	Command string
 	Cwd     string
 	Result  string
+	// Profile is how this tool is drawn. HasProfile distinguishes an
+	// explicitly resolved profile from the zero value a test or an older
+	// state may carry, which resolves by name.
+	Profile    ToolProfile
+	HasProfile bool
 	// Partial is the tail a running tool has streamed so far. It is shown under
 	// the command while the run is still going; Result replaces it at the end.
 	Partial    string
@@ -104,16 +109,24 @@ func (c nestedCall) detail() string {
 	}
 	var args map[string]any
 	if json.Unmarshal([]byte(text), &args) == nil {
-		if command := stringValue(args["command"]); command != "" {
-			text = command
-		} else if code := stringValue(args["code"]); code != "" {
-			text = code
+		p := toolProfileFor(c.Name, args)
+		if primary := toolPrimary(p, args); primary != "" {
+			text = primary
 		}
 	}
 	if i := strings.IndexByte(text, '\n'); i >= 0 {
 		text = text[:i]
 	}
 	return strings.TrimSpace(text)
+}
+
+// profile is the drawing profile for this run, resolving by name when the
+// state was built without one.
+func (r commandRun) profile() ToolProfile {
+	if r.HasProfile {
+		return r.Profile
+	}
+	return toolProfileFor(r.Name, nil)
 }
 
 // commandMeta is how a run reads in a command row: the clock, the ending, the
@@ -135,14 +148,14 @@ func (r commandRun) failed() bool {
 	if r.Error {
 		return true
 	}
-	return r.Name == "codemode" && scriptFailed(r.Result)
+	return r.profile().Result == ResultScript && scriptFailed(r.Result)
 }
 
 // display is the command and working directory the thread draws. Bash applies
 // a leading cd as the invocation's directory, so the thread shows the command
 // that actually runs and names that directory beside it.
 func (r commandRun) display(session string) (string, string) {
-	if r.Name == "bash" {
+	if r.profile().DisplayCD {
 		return shownCommand(session, r.Cwd, r.Command)
 	}
 	return r.Command, r.Cwd
@@ -177,10 +190,15 @@ func (r commandRun) tail(limit int) []string {
 // parts is the run's output, whether it succeeded, and the status the tool put
 // at the right of the call. A codemode script has its own result shape.
 func (r commandRun) parts() (body string, ok bool, status string) {
-	if r.Name == "codemode" {
+	switch r.profile().Result {
+	case ResultScript:
 		return codemodeParts(r.Result)
+	case ResultShell:
+		return bashParts(r.Result)
+	default:
+		body = strings.TrimRight(cleanText(r.Result), "\n")
+		return body, !r.Error, ""
 	}
-	return bashParts(r.Result)
 }
 
 // meta derives every piece of a run's metadata once: the clock, the ending,
@@ -219,13 +237,6 @@ func (r commandRun) meta(session string) commandMeta {
 	return m
 }
 
-// isCommandTool reports whether a call is drawn as a command on the thread:
-// bash's shell command, and codemode, which runs tools from a script and is
-// shown the same way.
-func isCommandTool(name string) bool {
-	return name == "bash" || name == "codemode"
-}
-
 // scriptFailed reports whether a codemode result says the script did not
 // finish, whether or not PiG marked the tool result as an error.
 func scriptFailed(result string) bool {
@@ -244,9 +255,13 @@ func scriptFailed(result string) bool {
 // uses, so a search reads as a search in both places, and git grep keeps the
 // magnifier. Two spaces keep the command off the glyph's edge.
 func promptGlyph(name, command string) string {
-	if name == "codemode" {
-		return "  "
-	}
+	p := toolProfileFor(name, map[string]any{"command": command})
+	return toolGlyph(p, map[string]any{"command": command}, command)
+}
+
+// shellGlyph is the glyph a shell command line carries. It reads the command
+// text rather than the tool name, so any shell-like tool gets the same marks.
+func shellGlyph(command string) string {
 	if first, _ := commandHead(command); first == "gh" {
 		return "  "
 	}
@@ -260,13 +275,13 @@ func promptGlyph(name, command string) string {
 	}
 	switch commandKind(command) {
 	case "search":
-		return "󰍉  "
+		return glyphSearch
 	case "read":
-		return "󰈙  "
+		return glyphRead
 	case "list":
-		return "  "
+		return glyphList
 	default:
-		return "󰆍  "
+		return glyphRun
 	}
 }
 
@@ -328,13 +343,11 @@ func gitGlyph(command string) (string, bool) {
 	}
 }
 
-// commandLanguage names the language a command line is written in: shell for
-// bash, JavaScript for a codemode script.
+// commandLanguage names the language a command line is written in, from the
+// tool's profile: shell for bash, JavaScript for a codemode script, and empty
+// for a path or search pattern.
 func commandLanguage(name string) string {
-	if name == "codemode" {
-		return "javascript"
-	}
-	return "bash"
+	return toolProfileFor(name, nil).Language
 }
 
 // bashParts split a bash result into its output, whether it succeeded, and
@@ -474,6 +487,8 @@ var (
 		{"search", "Searching for", "Searched for", "pattern", "patterns"},
 		{"read", "Reading", "Read", "file", "files"},
 		{"list", "Listing", "Listed", "directory", "directories"},
+		{"edit", "Editing", "Edited", "file", "files"},
+		{"write", "Writing", "Wrote", "file", "files"},
 		{"run", "Running", "Ran", "shell command", "shell commands"},
 		{"script", "Running", "Ran", "script", "scripts"},
 	}
@@ -563,11 +578,23 @@ func summaryText(commands []string, active bool) string {
 // FreeHand's kinds, the codemode scripts that ran beside them, and the other
 // tools used in the same breath.
 func summaryTextWithTools(commands []string, scripts, other int, active bool) string {
-	counts := map[string]int{}
+	kinds := make([]string, 0, len(commands)+scripts)
 	for _, command := range commands {
-		counts[commandKind(command)]++
+		kinds = append(kinds, commandKind(command))
 	}
-	counts["script"] += scripts
+	for i := 0; i < scripts; i++ {
+		kinds = append(kinds, "script")
+	}
+	return summaryTextKinds(kinds, other, active)
+}
+
+// summaryTextKinds names a folded run from the summary kinds of the calls in
+// it, so a structured tool and a shell command read alike.
+func summaryTextKinds(kinds []string, other int, active bool) string {
+	counts := map[string]int{}
+	for _, kind := range kinds {
+		counts[kind]++
+	}
 	var parts []string
 	for i, k := range uiKinds {
 		n := counts[k.kind]

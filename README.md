@@ -122,6 +122,48 @@ and a note is one more:
 _ = ctx.Events().Emit("freehand-ui/note", "the model rewrote its context")
 ~~~
 
+## How tools are drawn
+
+Rendering no longer special-cases two tool names. <code>tools.go</code> holds a
+profile for each tool: the argument that is the row's headline, the summary
+kind it counts as, its glyph, the highlight language of the command text, and
+how its result is split into body and status.
+
+Profiles ship for PiG's built-ins:
+
+| Tool | Row | Summary kind |
+| --- | --- | --- |
+| <code>bash</code>, <code>powershell</code> | the command, classified like FreeHand's shell commands | search / read / list / run |
+| <code>codemode</code> | the script, with <code>// @title:</code> and nested calls | script |
+| <code>read</code> | the path, output highlighted by file type | read |
+| <code>edit</code>, <code>write</code> | the path | edit, write |
+| <code>grep</code>, <code>find</code> | the pattern | search |
+| <code>ls</code> | the directory, or <code>.</code> | list |
+
+An unrecognised tool is inferred from its arguments: a <code>command</code>
+argument draws as a shell row, a <code>code</code> argument as a script, a
+<code>path</code> as a file read/edit/write according to the tool name, and a
+<code>pattern</code>/<code>query</code> as a search. A tool with none of those
+keeps the generic <code>Name(args)</code> row and counts as a tool.
+
+A tool can name its own profile:
+
+~~~go
+freehandui.RegisterToolProfile("sql", freehandui.ToolProfile{
+    Kind:    "search",
+    Glyph:   "SQL  ",
+    Primary: "query",
+    Result:  freehandui.ResultPlain,
+})
+~~~
+
+<code>ToolProfile</code> fields cover the primary argument or a
+<code>PrimaryFunc</code>, a static or computed glyph, the command language, the
+result format (<code>ResultPlain</code>, <code>ResultShell</code>,
+<code>ResultScript</code>), a <code>ResultLanguage</code> hook, the cwd and
+timeout argument names, script title parsing and the bash <code>cd</code>
+prefix rule. A zero <code>Kind</code> makes a name generic again.
+
 ## Make it yours
 
 - **Theme.** Edit <code>.pig/themes/freehand.json</code> or set another theme in

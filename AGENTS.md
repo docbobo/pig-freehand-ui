@@ -31,6 +31,7 @@ file before searching a symbol.
 | Where does history come from? | <code>history.go</code>: <code>loadBranch</code> |
 | What is the harness contract? | <code>contract.go</code> and the README's event-bus table |
 | Where do footer numbers come from? | <code>footer.go</code> and <code>usage.go</code> |
+| How is a tool's call drawn? | <code>tools.go</code>: built-in profiles, inference and <code>RegisterToolProfile</code> |
 | Where does Markdown go? | <code>markdown.go</code> |
 | Where is the prompt gutter? | <code>prompt_arrow.go</code>, <code>input.go</code>, <code>dock.go</code> |
 

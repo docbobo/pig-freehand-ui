@@ -1,10 +1,8 @@
 package freehandui
 
 import (
-	"encoding/json"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -178,7 +176,7 @@ func (u *thread) commandRunning() bool {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	for _, st := range u.tools {
-		if !st.Done && isCommandTool(st.Name) {
+		if !st.Done && toolIsRow(st.profile()) {
 			return true
 		}
 	}
@@ -329,9 +327,9 @@ func (u *thread) addMessageLocked(m uiMessage) {
 			if len(m.Nested) > 0 {
 				st.Nested = m.Nested
 			}
-			// A codemode script reports its own failure in its first line; PiG
-			// may still hand the result back as a success.
-			if st.Name == "codemode" && scriptFailed(st.Result) {
+			// A script-shaped tool reports its own failure in its first line;
+			// PiG may still hand the result back as a success.
+			if st.profile().Result == ResultScript && scriptFailed(st.Result) {
 				st.Error = true
 			}
 			u.tools[id] = st
@@ -353,18 +351,20 @@ func (u *thread) addMessageLocked(m uiMessage) {
 		if st.Name == "" {
 			st.Name = b.Name
 		}
+		profile := toolProfileFor(b.Name, b.Args)
+		if !st.HasProfile {
+			st.Profile, st.HasProfile = profile, true
+		}
 		if st.Command == "" {
-			if b.Name == "bash" {
-				st.Command = stringValue(b.Args["command"])
-			} else if b.Name == "codemode" {
-				st.Command = stringValue(b.Args["code"])
+			st.Command = toolPrimary(profile, b.Args)
+		}
+		if st.Cwd == "" {
+			st.Cwd = toolCwd(profile, b.Args)
+		}
+		if !st.HasTimeout {
+			if timeout, ok := toolTimeout(profile, b.Args); ok {
+				st.Timeout, st.HasTimeout = timeout, true
 			}
-		}
-		if dir := stringValue(b.Args["cwd"]); dir != "" {
-			st.Cwd = dir
-		}
-		if timeout, ok := numberValue(b.Args["timeout_s"]); ok && timeout > 0 {
-			st.Timeout, st.HasTimeout = timeout, true
 		}
 		st.Started = time.Now()
 		u.tools[b.ID] = st
@@ -418,6 +418,10 @@ func (u *thread) streamEnd(m uiMessage) {
 }
 
 func (u *thread) toolStart(id, name, command, cwd string, timeout float64, hasTimeout bool) {
+	u.toolStartWithProfile(id, name, command, cwd, timeout, hasTimeout, toolProfileFor(name, nil))
+}
+
+func (u *thread) toolStartWithProfile(id, name, command, cwd string, timeout float64, hasTimeout bool, profile ToolProfile) {
 	if id == "" {
 		return
 	}
@@ -428,6 +432,7 @@ func (u *thread) toolStart(id, name, command, cwd string, timeout float64, hasTi
 	st.Done, st.Error, st.Partial = false, false, ""
 	st.Command = command
 	st.Cwd = cwd
+	st.Profile, st.HasProfile = profile, true
 	if hasTimeout {
 		st.Timeout, st.HasTimeout = timeout, true
 	}
@@ -506,7 +511,7 @@ func (u *thread) detailFlash() string {
 // doing is what the model is doing right now, as FreeHand's activity line
 // names it: running the command under way, writing, or thinking.
 func (u *thread) doing() string {
-	if st, ok := u.tools[u.activeTool]; ok && !st.Done && isCommandTool(st.Name) {
+	if st, ok := u.tools[u.activeTool]; ok && !st.Done && toolIsRow(st.profile()) {
 		return "Running"
 	}
 	switch u.phase {
@@ -816,21 +821,19 @@ func (u *thread) thinkingLines(text string, width int) []string {
 }
 
 func (u *thread) summaryLine(pending []uiBlock, width int) []string {
-	names := make([]string, 0, len(pending))
-	scripts := 0
+	kinds := make([]string, 0, len(pending))
 	others := make([]uiBlock, 0, 2)
 	active := false
 	failed := make([]uiBlock, 0, 2)
 	running := make([]uiBlock, 0, 2)
-	for _, call := range pending {
-		switch call.Name {
-		case "bash":
-			names = append(names, stringValue(call.Args["command"]))
-		case "codemode":
-			// A codemode call is a script the model ran, not a shell command;
-			// it folds into the same run but counts on its own.
-			scripts++
-		default:
+	rowCalls := make([]bool, len(pending))
+	for i, call := range pending {
+		profile := toolProfileFor(call.Name, call.Args)
+		row := toolIsRow(profile)
+		rowCalls[i] = row
+		if row {
+			kinds = append(kinds, profileKind(profile, toolPrimary(profile, call.Args)))
+		} else {
 			others = append(others, call)
 		}
 		st := u.tools[call.ID]
@@ -840,19 +843,19 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 		if !st.Done {
 			active = true
 		}
-		if isCommandTool(call.Name) && !st.Done && !st.Started.IsZero() {
+		if row && !st.Done && !st.Started.IsZero() {
 			running = append(running, call)
 		}
-		if isCommandTool(call.Name) && st.failed() {
+		if row && st.failed() {
 			failed = append(failed, call)
 		}
 	}
 	out := make([]string, 0, 8)
-	if len(names) > 0 || scripts > 0 {
+	if len(kinds) > 0 {
 		// FreeHand dims the folded run once it is done; while one call still
 		// runs the present-tense line stays in the normal color, and only a
 		// failed count takes the error color.
-		styled := summaryTextWithTools(names, scripts, 0, active)
+		styled := summaryTextKinds(kinds, 0, active)
 		if !active {
 			styled = u.theme.Fg("dim", styled)
 		}
@@ -861,9 +864,9 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 		}
 		out = append(out, u.md().wrapStyled(uiBranch, u.theme.Fg("borderMuted", uiPipe), styled, width)...)
 	}
-	// The commands and scripts are children of the run summary, not siblings:
-	// they hang off a second branch so a run reads as one step with its own
-	// rows. The fold keeps only a running command and the first few failures.
+	// The rows are children of the run summary, not siblings: they hang off a
+	// second branch so a run reads as one step with its own rows. The fold
+	// keeps only a running row and the first few failures.
 	type child struct {
 		call   uiBlock
 		failed bool
@@ -882,8 +885,8 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 			children = append(children, child{call: call, failed: true})
 		}
 	} else {
-		for _, call := range pending {
-			if isCommandTool(call.Name) {
+		for i, call := range pending {
+			if rowCalls[i] {
 				children = append(children, child{call: call})
 			}
 		}
@@ -912,7 +915,7 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 	for _, call := range others {
 		out = append(out, u.otherToolDetail(call, width)...)
 	}
-	if len(names) == 0 && scripts == 0 {
+	if len(kinds) == 0 {
 		return out
 	}
 	if truncatedFailed {
@@ -934,14 +937,10 @@ func (u *thread) summaryLine(pending []uiBlock, width int) []string {
 // it returned.
 func (u *thread) otherToolDetail(call uiBlock, width int) []string {
 	st := u.tools[call.ID]
-	args, _ := json.Marshal(call.Args)
-	shown := cleanText(string(args))
-	if shown == "" || shown == "null" {
-		shown = "{}"
-	}
+	shown := cleanText(compactArgs(call.Args))
 	head := u.md().mark(uiBranch) + u.theme.Bold(call.Name) + "(" +
 		u.theme.Fg("dim", truncateLine(shown, max(12, width-sdktui.VisibleWidth(uiBranch)-len(call.Name)-4))) + ")"
-	if st.Error {
+	if st.failed() {
 		head += u.theme.Fg("error", " failed")
 	} else if st.Duration > 0 {
 		head += u.theme.Fg("dim", " "+formatTook(st.Duration))
@@ -1072,15 +1071,16 @@ func (u *thread) runningCommandDetail(call uiBlock, width int, last bool) []stri
 
 func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, width int, withTail, last bool) []string {
 	st := u.tools[call.ID]
+	profile := st.profile()
 	if st.Name == "" {
 		st.Name = call.Name
 	}
+	if !st.HasProfile {
+		profile = toolProfileFor(call.Name, call.Args)
+		st.Profile, st.HasProfile = profile, true
+	}
 	if st.Command == "" {
-		if call.Name == "codemode" {
-			st.Command = stringValue(call.Args["code"])
-		} else {
-			st.Command = stringValue(call.Args["command"])
-		}
+		st.Command = toolPrimary(profile, call.Args)
 	}
 	command, _ := st.display(u.cwd)
 	// A script often ends with the newline its author put before the closing
@@ -1093,16 +1093,19 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 	// as the row's headline and drops it from the code below, so the title never
 	// reads twice: once in the model's words and once as a comment.
 	title := ""
-	if i, text := scriptTitle(lines); i >= 0 && text != "" {
+	if i, text := scriptTitle(lines); profile.Title && i >= 0 && text != "" {
 		title = text
 		lines = append(lines[:i:i], lines[i+1:]...)
 		command = strings.Join(lines, "\n")
 	}
-	// The command itself is code too: a shell command reads as bash, a script
-	// as JavaScript. The host colors it in the same palette as a code block.
-	styled := highlightCode(command, commandLanguage(st.Name), u.theme)
-	if len(styled) != len(lines) {
-		styled = lines
+	// A shell command or a script is code and the host colors it; a path or a
+	// search pattern stays plain.
+	styled := lines
+	if profile.Language != "" {
+		styled = highlightCode(command, profile.Language, u.theme)
+		if len(styled) != len(lines) {
+			styled = lines
+		}
 	}
 	first := ""
 	if len(lines) > 0 {
@@ -1131,7 +1134,7 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 		branch, blank = "╰─ ", "   "
 	}
 	lead := uiPipe + branch
-	glyph := promptGlyph(st.Name, command)
+	glyph := toolGlyph(profile, call.Args, command)
 	// The command's text starts past its glyph. Everything that belongs to the
 	// command — the rest of a script, its metadata and its response — hangs
 	// from that column, so the output reads under the command and not under
@@ -1251,7 +1254,11 @@ func (u *thread) commandDetailRows(call uiBlock, failed bool, mode uiDetail, wid
 }
 
 func uiMessageFromMap(entry map[string]any) uiMessage {
-	m := uiMessage{Role: stringValue(entry["role"]), ToolCall: stringValue(entry["toolCallId"])}
+	m := uiMessage{
+		Role:     stringValue(entry["role"]),
+		ToolCall: stringValue(entry["toolCallId"]),
+		ToolName: stringValue(entry["toolName"]),
+	}
 	if isError, ok := entry["isError"].(bool); ok {
 		m.Failed = isError
 	}
@@ -1266,10 +1273,8 @@ func uiMessageFromMap(entry map[string]any) uiMessage {
 		if b.Kind != "text" {
 			continue
 		}
-		if match := bashExit.FindStringSubmatch(b.Text); len(match) == 2 {
-			if code, err := strconv.Atoi(match[1]); err == nil && code != 0 {
-				m.Failed = true
-			}
+		if exitLineFailed(m.ToolName, b.Text) {
+			m.Failed = true
 		}
 	}
 	return m

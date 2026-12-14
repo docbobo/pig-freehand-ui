@@ -63,6 +63,7 @@ type uiBlock struct {
 type uiMessage struct {
 	Role     string
 	ToolCall string
+	ToolName string
 	Failed   bool
 	Blocks   []uiBlock
 	// Nested are the tools a codemode script ran, read from the result's
@@ -1401,13 +1402,9 @@ func responseLanguage(body string, call uiBlock) string {
 	if strings.HasPrefix(trimmed, "diff --git ") {
 		return "diff"
 	}
-	if call.Name == "read" {
-		if lang, ok := sdk.GetLanguageFromPath(stringValue(call.Args["path"])); ok {
-			return lang
-		}
-	}
-	if call.Name == "bash" {
-		return readCommandLanguage(stringValue(call.Args["command"]))
+	profile := toolProfileFor(call.Name, call.Args)
+	if profile.ResultLanguage != nil {
+		return profile.ResultLanguage(call.Args, body)
 	}
 	return ""
 }
@@ -1526,13 +1523,7 @@ func registerUIEvents(e *sdk.Extension, host *uiHost) {
 		}
 		id, name := stringValue(data["toolCallId"]), stringValue(data["toolName"])
 		args := mapValue(data["args"])
-		command := stringValue(args["command"])
-		cwd := stringValue(args["cwd"])
-		timeout, hasTimeout := numberValue(args["timeout_s"])
-		if !hasTimeout || timeout <= 0 {
-			hasTimeout = false
-		}
-		u.applyToolStart(id, name, command, cwd, timeout, hasTimeout)
+		u.applyToolStartArgs(id, name, args)
 		return nil, nil
 	})
 	e.OnEvent(sdk.EventToolExecutionUpdate, func(ctx sdk.Context, data map[string]any) (any, error) {
@@ -1621,6 +1612,15 @@ func (u *uiState) applyStreamEnd(m uiMessage) {
 
 func (u *uiState) applyToolStart(id, name, command, cwd string, timeout float64, hasTimeout bool) {
 	u.toolStart(id, name, command, cwd, timeout, hasTimeout)
+	u.touch()
+}
+
+// applyToolStartArgs is the host tool_execution_start path: the tool profile
+// decides which argument is the row's text, cwd and timeout.
+func (u *uiState) applyToolStartArgs(id, name string, args map[string]any) {
+	profile := toolProfileFor(name, args)
+	timeout, hasTimeout := toolTimeout(profile, args)
+	u.toolStartWithProfile(id, name, toolPrimary(profile, args), toolCwd(profile, args), timeout, hasTimeout, profile)
 	u.touch()
 }
 
