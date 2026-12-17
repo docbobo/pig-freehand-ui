@@ -1,0 +1,11 @@
+{
+  "name": "nono-pig",
+  "version": "0.1.0",
+  "description": "PiG Coding Agent package for nono sandbox-aware diagnostics. Detects sandbox permission denials and provides guidance for nono profile remediation.",
+  "license": "Apache-2.0",
+  "keywords": ["pig-package", "nono", "sandbox", "security", "capabilities"],
+  "pi": {
+    "extensions": ["extensions/nono-sandbox"],
+    "skills": ["skills/nono-sandbox"]
+  }
+}
