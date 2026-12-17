@@ -1,0 +1,9 @@
+{
+  "name": "freehand-ui",
+  "version": "1.0.0",
+  "description": "FreeHand UI for PiG: a full-screen thread view, one-line footer, and prompt chrome for the terminal",
+  "keywords": ["pig-package"],
+  "pi": {
+    "extensions": ["extensions/*"]
+  }
+}
